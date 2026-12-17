@@ -64,6 +64,11 @@ func Path(root string) (*Result, error) {
 		return res, nil
 	}
 
+	// WalkDir does not follow a root that is itself a symbolic link: it would scan nothing and report success.
+	if root, err = filepath.EvalSymlinks(root); err != nil {
+		return nil, err
+	}
+
 	var ign *ignore.Matcher
 	if f, err := os.Open(filepath.Join(root, IgnoreFile)); err == nil {
 		ign, err = ignore.Parse(f)

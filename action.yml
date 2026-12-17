@@ -84,8 +84,9 @@ runs:
         BADGE: ${{ inputs.badge }}
       run: |
         set -uo pipefail
-        report="$RUNNER_TEMP/lockin-report.json"
-        md="$RUNNER_TEMP/lockin-report.md"
+        out=$(mktemp -d "$RUNNER_TEMP/lockin.XXXXXX") || exit 1 # per step, so a second scan in the job keeps the first report
+        report="$out/lockin-report.json"
+        md="$out/lockin-report.md"
         args=(--json "$report" --markdown "$md")
         [ -n "$FAIL_UNDER" ] && args+=(--fail-under "$FAIL_UNDER")
         [ -n "$BADGE" ] && args+=(--badge "$BADGE")

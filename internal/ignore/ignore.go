@@ -90,7 +90,8 @@ func (m *Matcher) match(rel string, isDir bool) bool {
 	return ignored
 }
 
-func globToRegexp(g string) string {
+func globToRegexp(glob string) string {
+	g := []rune(glob)
 	var b strings.Builder
 	for i := 0; i < len(g); i++ {
 		c := g[i]

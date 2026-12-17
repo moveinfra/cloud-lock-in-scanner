@@ -11,6 +11,9 @@ import (
 // instead of parsing YAML keeps short-form tags like !Ref, !GetAtt and !Sub from getting in the way.
 var cfnType = regexp.MustCompile(`["']?\bType["']?[ \t]*:[ \t]*["']?(AWS::[A-Za-z0-9]+::[A-Za-z0-9]+(?:::[A-Za-z0-9]+)?)`)
 
+// cfnParameterType matches AWS-specific parameter types, such as AWS::EC2::Image::Id and AWS::SSM::Parameter::Value<...>.
+var cfnParameterType = regexp.MustCompile(`::(Id|Name|KeyName|GroupName|Value)$`)
+
 func cloudFormation(src string, lines lineIndex) []Hit {
 	if !strings.Contains(src, "AWS::") {
 		return nil
@@ -18,6 +21,9 @@ func cloudFormation(src string, lines lineIndex) []Hit {
 	var hits []Hit
 	for _, m := range cfnType.FindAllStringSubmatchIndex(src, -1) {
 		typ := src[m[2]:m[3]]
+		if cfnParameterType.MatchString(typ) {
+			continue // the type of a template parameter, not a resource
+		}
 		source := "cloudformation"
 		if strings.HasPrefix(typ, "AWS::Serverless::") {
 			source = "sam"
@@ -32,7 +38,8 @@ func cloudFormation(src string, lines lineIndex) []Hit {
 
 var (
 	slsProviderShort = regexp.MustCompile(`(?m)^provider:[ \t]*["']?([A-Za-z]+)`)
-	slsProviderName  = regexp.MustCompile(`(?m)^provider:[ \t]*\n(?:(?:[ \t]+.*|[ \t]*)\n)*?[ \t]+name:[ \t]*["']?([A-Za-z]+)`)
+	slsProviderBlock = regexp.MustCompile(`(?m)^provider:[ \t]*(?:#.*)?\r?\n((?:(?:[ \t]+.*|#.*|\r?)\n)*(?:[ \t]+.*)?)`)
+	slsNameKey       = regexp.MustCompile(`^name:[ \t]*["']?([A-Za-z]+)`)
 	slsFunctions     = regexp.MustCompile(`(?m)^functions:`)
 	slsEvent         = regexp.MustCompile(`(?m)^[ \t]*-[ \t]*(httpApi|http|websocket|sqs|sns|stream|s3|schedule|eventBridge|cloudwatchEvent|cloudwatchLog|cognitoUserPool|alb|iot|msk|activemq|rabbitmq|kinesis)[ \t]*:`)
 )
@@ -53,13 +60,45 @@ var slsFunctionsByProvider = map[string][2]string{
 	"azure":  {"azure", "functions"},
 }
 
-func serverless(src string, lines lineIndex) []Hit {
-	provider := "aws"
-	if m := slsProviderName.FindStringSubmatch(src); m != nil {
-		provider = strings.ToLower(m[1])
+// slsProvider returns provider.name. Only keys directly under provider count: iam.role.name is not the provider.
+func slsProvider(src string) string {
+	if m := slsProviderBlock.FindStringSubmatch(src); m != nil {
+		indent := -1
+		for _, line := range strings.Split(m[1], "\n") {
+			key := strings.TrimLeft(line, " \t")
+			if strings.TrimSpace(key) == "" || key[0] == '#' {
+				continue
+			}
+			if indent < 0 {
+				indent = len(line) - len(key)
+			}
+			if n := slsNameKey.FindStringSubmatch(key); n != nil && len(line)-len(key) == indent {
+				return strings.ToLower(n[1])
+			}
+		}
 	} else if m := slsProviderShort.FindStringSubmatch(src); m != nil {
-		provider = strings.ToLower(m[1])
+		return strings.ToLower(m[1])
 	}
+	return "aws"
+}
+
+// listItem returns the rest of the YAML list item whose "-" is indented by indent; rest starts inside its first line.
+func listItem(rest string, indent int) string {
+	for i := 0; i < len(rest); i++ {
+		if rest[i] != '\n' {
+			continue
+		}
+		line, _, _ := strings.Cut(rest[i+1:], "\n")
+		key := strings.TrimLeft(line, " \t")
+		if strings.TrimSpace(key) != "" && len(line)-len(key) <= indent {
+			return rest[:i]
+		}
+	}
+	return rest
+}
+
+func serverless(src string, lines lineIndex) []Hit {
+	provider := slsProvider(src)
 	fn, ok := slsFunctionsByProvider[provider]
 	if !ok {
 		return nil
@@ -80,10 +119,7 @@ func serverless(src string, lines lineIndex) []Hit {
 		if ev == "stream" {
 			// A stream event is DynamoDB unless the ARN or type on the next lines says Kinesis.
 			name = "dynamodbstreams"
-			next := src[m[1]:min(len(src), m[1]+300)]
-			if i := strings.Index(next, "\n  -"); i >= 0 {
-				next = next[:i]
-			}
+			next := listItem(src[m[1]:], strings.Index(src[m[0]:m[1]], "-"))
 			if strings.Contains(strings.ToLower(next), "kinesis") {
 				name = "kinesis"
 			}

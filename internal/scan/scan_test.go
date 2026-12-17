@@ -212,3 +212,61 @@ func TestLineIndex(t *testing.T) {
 		}
 	}
 }
+
+func names(hits []Hit) []string {
+	out := []string{}
+	for _, h := range hits {
+		out = append(out, h.Cloud+" "+h.Name)
+	}
+	return out
+}
+
+func TestServerlessProvider(t *testing.T) {
+	tests := []struct{ name, src, want string }{
+		{"a nested name comes first", "provider:\n  iam:\n    role:\n      name: custom-role\n  name: aws\n", "aws"},
+		{"CRLF", "service: x\r\nprovider:\r\n  name: google\r\n  runtime: go\r\n", "google"},
+		{"comment and blank line", "provider:\n\n  # note\n  runtime: x\n  name: \"azure\"\nfunctions:\n", "azure"},
+		{"short form", "provider: google\n", "google"},
+		{"a name after the block", "provider:\n  runtime: x\ncustom:\n  name: google\n", "aws"},
+	}
+	for _, tt := range tests {
+		if got := slsProvider(tt.src); got != tt.want {
+			t.Errorf("%s: %s, want %s", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestServerlessStreams(t *testing.T) {
+	src := "provider:\n  name: aws\nfunctions:\n  f:\n    events:\n      - stream:\n          arn:\n            Fn::GetAtt:\n              - Table\n              - StreamArn\n" +
+		"      - stream:\n          arn:\n            Fn::GetAtt:\n              - Queue\n              - Arn\n          type: kinesis\n"
+	got := names(serverless(src, newLineIndex(src)))
+	want := []string{"aws lambda", "aws dynamodbstreams", "aws kinesis"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestCloudFormationParameterTypes(t *testing.T) {
+	src := "Parameters:\n  Ami:\n    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>\n  Key:\n    Type: AWS::EC2::KeyPair::KeyName\nResources:\n  P:\n    Type: AWS::SSM::Parameter\n"
+	if got := names(cloudFormation(src, newLineIndex(src))); !slices.Equal(got, []string{"aws AWS::SSM::Parameter"}) {
+		t.Errorf("got %v", got)
+	}
+}
+
+func TestPathFollowsASymlinkedRoot(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "main.tf"), []byte("resource \"aws_s3_bucket\" \"b\" {\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Skip(err)
+	}
+	res, err := Path(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Root != link || res.FilesScanned != 1 || len(res.Hits) != 1 {
+		t.Errorf("root %s, %d files, %d hits", res.Root, res.FilesScanned, len(res.Hits))
+	}
+}

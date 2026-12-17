@@ -14,6 +14,7 @@ examples/
 docs/**/*.yaml
 !docs/keep/**
 secret?.py
+données/
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -37,6 +38,7 @@ secret?.py
 		{"docs/keep/c.yaml", false, false, "negation re-includes"},
 		{"secret1.py", false, true, "? is one character"},
 		{"secret12.py", false, false, "? is only one character"},
+		{"données", true, true, "a name that is not ASCII"},
 	}
 	for _, tt := range tests {
 		if got := m.Match(tt.path, tt.dir); got != tt.want {
